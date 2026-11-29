@@ -32,6 +32,9 @@ const DEFAULT_NOTIF_PREFS = {
   school_nudge:     { inapp: true,  email: false },   // opt-in feel
 };
 const SITE_URL = window.location.origin;
+// Captured at load, before Supabase strips the hash from the URL (password reset links)
+const OPENED_FROM_RECOVERY_LINK = typeof window !== "undefined" && window.location.hash.includes("type=recovery");
+const RECOVERY_LINK_EXPIRED = typeof window !== "undefined" && window.location.hash.includes("error_code=otp_expired");
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────
 const calcFees = (price, pct) => {
@@ -850,6 +853,10 @@ export default function TutuTrade() {
   const lightboxTouchX = useRef(null);
   const [authForm, setAuthForm] = useState({ name:"", email:"", password:"", schoolCode:"" });
   const [authError, setAuthError] = useState("");
+  const [resetEmailSent, setResetEmailSent] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [recoveryPw, setRecoveryPw] = useState("");
+  const [recoveryPwConfirm, setRecoveryPwConfirm] = useState("");
   const [createForm, setCreateForm] = useState({ title:"", style:"", size:"", itemType:"", condition:"", price:"", description:"", image:null, images:[], schoolIds:[] });
   const [createError, setCreateError] = useState("");
   const [savingListing, setSavingListing] = useState(false);
@@ -918,6 +925,16 @@ export default function TutuTrade() {
   }, []);
 
   useEffect(() => {
+    if (OPENED_FROM_RECOVERY_LINK) setModal("resetPassword");
+    else if (RECOVERY_LINK_EXPIRED) {
+      setAuthTab("forgot");
+      setAuthError("That reset link has expired. Enter your email to get a new one.");
+      setModal("auth");
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
+
+  useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setUser(session?.user ?? null);
       if (session?.user) {
@@ -928,6 +945,7 @@ export default function TutuTrade() {
       setLoading(false);
     });
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (_event === "PASSWORD_RECOVERY") setModal("resetPassword");
       setUser(session?.user ?? null);
       if (session?.user) {
         setIsAdmin(session.user.email === ADMIN_EMAIL);
@@ -1202,7 +1220,7 @@ export default function TutuTrade() {
     await loadSchoolAdminRoles();
   };
 
-  const closeModal = () => { setModal(null); setAuthError(""); setCreateError(""); setAddSchoolError(""); setEditingAd(null); setSelectedUser(null); setConfirmDelete(null); setConfirmDeleteSchool(null); setAddUserSchoolId(""); setMoveUserSchool({fromId:"",toId:""}); setAuthPromptFor(null); };
+  const closeModal = () => { setModal(null); setAuthError(""); setCreateError(""); setAddSchoolError(""); setEditingAd(null); setSelectedUser(null); setConfirmDelete(null); setConfirmDeleteSchool(null); setAddUserSchoolId(""); setMoveUserSchool({fromId:"",toId:""}); setAuthPromptFor(null); setResetEmailSent(false); setRecoveryPw(""); setRecoveryPwConfirm(""); setAuthTab(t => t === "forgot" ? "login" : t); };
   const getSchoolColor = (schoolId) => schools.find(s => s.id === schoolId)?.color || P.accent;
   const getSchool = (schoolId) => schools.find(s => s.id === schoolId);
 
@@ -1255,6 +1273,30 @@ export default function TutuTrade() {
     if (error) return setAuthError("Incorrect email or password.");
     closeModal();
     try { await supabase.from("analytics_events").insert([{ event_type: "login", user_email: email, metadata: {} }]); } catch {}
+  };
+
+  const handleForgotPassword = async () => {
+    setAuthError("");
+    const email = authForm.email.trim();
+    if (!email) return setAuthError("Please enter your email address.");
+    setResetBusy(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: SITE_URL });
+    setResetBusy(false);
+    if (error) return setAuthError(error.message);
+    setResetEmailSent(true);
+  };
+
+  const handleRecoveryPassword = async () => {
+    setAuthError("");
+    if (recoveryPw.length < 6) return setAuthError("Password must be at least 6 characters.");
+    if (recoveryPw !== recoveryPwConfirm) return setAuthError("Passwords don't match.");
+    setResetBusy(true);
+    const { error } = await supabase.auth.updateUser({ password: recoveryPw });
+    setResetBusy(false);
+    if (error) return setAuthError(error.message);
+    window.history.replaceState({}, "", window.location.pathname);
+    closeModal();
+    setSuccess("Your password has been updated. You're signed in.");
   };
 
   const handleLogout = async () => {
@@ -2354,7 +2396,7 @@ export default function TutuTrade() {
   };
 
   const handleAdminResetPassword = async (email) => {
-    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${SITE_URL}/reset` });
+    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: SITE_URL });
     if (error) setSuccess(`Error: ${error.message}`);
     else setSuccess(`Password reset email sent to ${email}`);
   };
@@ -4381,7 +4423,7 @@ export default function TutuTrade() {
       )}
 
       {/* AUTH MODAL */}
-      {modal === "auth" && (
+      {modal === "auth" && authTab !== "forgot" && (
         <div className="overlay" onClick={closeModal}>
           <div className="modal" onClick={e=>e.stopPropagation()}>
             <div className="modal-header"><div className="modal-title">Welcome to TutuTrade</div><button className="modal-close" onClick={closeModal}>×</button></div>
@@ -4395,6 +4437,7 @@ export default function TutuTrade() {
               {authTab==="register" && <div className="form-group"><label className="form-label">Your name</label><input className="form-input" placeholder="e.g. Sarah Mitchell" value={authForm.name} onChange={e=>setAuthForm(f=>({...f,name:e.target.value}))}/></div>}
               <div className="form-group"><label className="form-label">Email</label><input className="form-input" type="email" placeholder="you@example.com" value={authForm.email} onChange={e=>setAuthForm(f=>({...f,email:e.target.value}))}/></div>
               <div className="form-group"><label className="form-label">Password</label><input className="form-input" type="password" placeholder={authTab==="register"?"Create a password":"Your password"} value={authForm.password} onChange={e=>setAuthForm(f=>({...f,password:e.target.value}))}/></div>
+              {authTab==="login" && <div style={{textAlign:"right",marginTop:"-.5rem",marginBottom:".9rem"}}><button className="text-link" onClick={()=>{setAuthError("");setAuthTab("forgot");}}>Forgot your password?</button></div>}
               {authTab==="register" && (
                 <div className="form-group">
                   <label className="form-label">School code</label>
@@ -4403,6 +4446,46 @@ export default function TutuTrade() {
                 </div>
               )}
               <button className="btn btn-primary" style={{width:"100%",padding:".72rem"}} onClick={authTab==="register"?handleRegister:handleLogin}>{authTab==="register"?"Create account":"Sign in"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FORGOT PASSWORD MODAL */}
+      {modal === "auth" && authTab === "forgot" && (
+        <div className="overlay" onClick={closeModal}>
+          <div className="modal" onClick={e=>e.stopPropagation()}>
+            <div className="modal-header"><div className="modal-title">Reset your password</div><button className="modal-close" onClick={closeModal}>×</button></div>
+            <div className="modal-body">
+              {resetEmailSent ? (
+                <>
+                  <div className="school-code-info">✉️ If an account exists for <strong>{authForm.email.trim()}</strong>, we've sent a link to reset your password. It can take a couple of minutes, so check your spam folder too.</div>
+                  <button className="btn btn-ghost" style={{width:"100%",padding:".72rem"}} onClick={()=>{setResetEmailSent(false);setAuthTab("login");}}>Back to sign in</button>
+                </>
+              ) : (
+                <>
+                  <div style={{fontSize:".84rem",color:P.muted,marginBottom:"1rem",lineHeight:1.5}}>Enter the email you signed up with and we'll send you a link to choose a new password.</div>
+                  {authError && <div className="form-error" style={{marginBottom:"1rem"}}>⚠ {authError}</div>}
+                  <div className="form-group"><label className="form-label">Email</label><input className="form-input" type="email" placeholder="you@example.com" value={authForm.email} onChange={e=>setAuthForm(f=>({...f,email:e.target.value}))} onKeyDown={e=>{if(e.key==="Enter")handleForgotPassword();}}/></div>
+                  <button className="btn btn-primary" style={{width:"100%",padding:".72rem",marginBottom:".75rem"}} onClick={handleForgotPassword} disabled={resetBusy}>{resetBusy ? "Sending…" : "Send reset link"}</button>
+                  <div style={{textAlign:"center"}}><button className="text-link" onClick={()=>{setAuthError("");setAuthTab("login");}}>Back to sign in</button></div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SET NEW PASSWORD MODAL (arrived from reset email) */}
+      {modal === "resetPassword" && (
+        <div className="overlay" onClick={closeModal}>
+          <div className="modal" onClick={e=>e.stopPropagation()}>
+            <div className="modal-header"><div className="modal-title">Choose a new password</div><button className="modal-close" onClick={closeModal}>×</button></div>
+            <div className="modal-body">
+              {authError && <div className="form-error" style={{marginBottom:"1rem"}}>⚠ {authError}</div>}
+              <div className="form-group"><label className="form-label">New password</label><input className="form-input" type="password" placeholder="At least 6 characters" autoComplete="new-password" value={recoveryPw} onChange={e=>setRecoveryPw(e.target.value)}/></div>
+              <div className="form-group"><label className="form-label">Confirm new password</label><input className="form-input" type="password" placeholder="Repeat your new password" autoComplete="new-password" value={recoveryPwConfirm} onChange={e=>setRecoveryPwConfirm(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")handleRecoveryPassword();}}/></div>
+              <button className="btn btn-primary" style={{width:"100%",padding:".72rem"}} onClick={handleRecoveryPassword} disabled={resetBusy}>{resetBusy ? "Updating…" : "Update password"}</button>
             </div>
           </div>
         </div>
