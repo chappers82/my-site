@@ -1,5 +1,6 @@
-exports.handler = async () => {
-  const { createClient } = require("@supabase/supabase-js");
+import { createClient } from "@supabase/supabase-js";
+
+export const handler = async () => {
   const supabase = createClient(process.env.VITE_SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY);
 
   // Expire listings past their expires_at

@@ -1,5 +1,7 @@
-const stripe = require("stripe")(process.env.STRIPE_SECRET_KEY);
-const { createClient } = require("@supabase/supabase-js");
+import Stripe from "stripe";
+import { createClient } from "@supabase/supabase-js";
+
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
 const supabase = createClient(
   process.env.VITE_SUPABASE_URL,
@@ -43,7 +45,7 @@ const emailWrap = (content) => `
   </div>
 `;
 
-exports.handler = async (event) => {
+export const handler = async (event) => {
   // Stripe requires the raw body for signature verification
   const body = event.isBase64Encoded
     ? Buffer.from(event.body, "base64").toString("utf8")
