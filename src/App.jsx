@@ -865,6 +865,8 @@ export default function TutuTrade() {
   const [adForm, setAdForm] = useState({ title:"", tagline:"", url:"", slot:"sidebar-top", scope:"global", school_id:null, active:true, image:null, sort_order:0 });
   const [newSchoolForm, setNewSchoolForm] = useState({ name:"", code:"", color:"#c9a96e" });
   const [editingSchoolColor, setEditingSchoolColor] = useState(null);
+  const [renamingSchool, setRenamingSchool] = useState(null); // { id, name } while editing a school name
+  const [renameBusy, setRenameBusy] = useState(false);
   const [addSchoolCode, setAddSchoolCode] = useState("");
   const [addSchoolError, setAddSchoolError] = useState("");
   const [accountForm, setAccountForm] = useState({ email:"", password:"", confirmPassword:"", displayName:"", paypalEmail:"" });
@@ -1584,6 +1586,44 @@ export default function TutuTrade() {
   const handleUpdateSchoolColor = async (schoolId, color) => {
     await supabase.from("schools").update({ color }).eq("id", schoolId);
     await loadSchools();
+  };
+
+  // Rename a school (super admin or that school's admin). The name is also stored as a copy on
+  // members (user_schools) and listings, so those are updated too to avoid stale names showing.
+  const handleRenameSchool = async (schoolId, rawName) => {
+    const name = (rawName ?? "").trim().replace(/\s+/g, " ");
+    const school = schools.find(s => s.id === schoolId);
+    if (!school) return;
+    if (!name) return setSuccess("Error: the school name can't be empty.");
+    if (name.length > 80) return setSuccess("Error: the school name is too long (80 characters max).");
+    if (name === school.name) { setRenamingSchool(null); return; }
+    setRenameBusy(true);
+    const { data, error } = await supabase.from("schools").update({ name }).eq("id", schoolId).select();
+    if (error || !data?.length) {
+      setRenameBusy(false);
+      console.error("Rename school error:", error);
+      return setSuccess("Error: couldn't rename the school. You may not have permission to change it.");
+    }
+    let copyFailed = false;
+    const { error: usErr } = await supabase.from("user_schools").update({ school_name: name }).eq("school_id", schoolId);
+    if (usErr) { copyFailed = true; console.error("Rename: member update error:", usErr); }
+    const { data: allL, error: lErr } = await supabase.from("listings").select("id,school_id,school_ids").limit(5000);
+    if (lErr) { copyFailed = true; console.error("Rename: listing read error:", lErr); }
+    else {
+      const nameFor = id => id === schoolId ? name : schools.find(s => s.id === id)?.name;
+      const results = await Promise.all((allL || []).map(async l => {
+        const ids = l.school_ids?.length ? l.school_ids : (l.school_id ? [l.school_id] : []);
+        if (!ids.includes(schoolId)) return null;
+        const { error: e } = await supabase.from("listings").update({ school_name: ids.map(nameFor).filter(Boolean).join(", ") }).eq("id", l.id);
+        return e;
+      }));
+      if (results.some(Boolean)) copyFailed = true;
+    }
+    await Promise.all([loadSchools(), loadAllUserSchools(), loadListings(), user?.email ? loadUserSchools(user.email) : null]);
+    setRenameBusy(false); setRenamingSchool(null);
+    setSuccess(copyFailed
+      ? `Renamed to ${name}, but some members or listings may still show the old name.`
+      : `School renamed to ${name}.`);
   };
 
   const handleDeleteSchool = async (school) => {
@@ -2555,6 +2595,21 @@ export default function TutuTrade() {
                 <p style={{fontSize:".82rem",color:P.muted}}>Manage events and announcements for your school.</p>
               </div>
 
+              {/* School name */}
+              <div className="admin-section" style={{marginBottom:"1.5rem"}}>
+                <div className="admin-section-title">✏️ School name</div>
+                <div style={{display:"flex",gap:".5rem",flexWrap:"wrap",alignItems:"center"}}>
+                  <input className="filter-input" style={{flex:1,minWidth:200}} maxLength={80}
+                    value={renamingSchool?.id === mySchoolAdminRole.school_id ? renamingSchool.name : (mySchool?.name || "")}
+                    onChange={e=>setRenamingSchool({ id:mySchoolAdminRole.school_id, name:e.target.value })}
+                    onKeyDown={e=>{ if (e.key==="Enter" && renamingSchool?.id === mySchoolAdminRole.school_id) handleRenameSchool(mySchoolAdminRole.school_id, renamingSchool.name); }}/>
+                  <button className="btn btn-primary btn-sm"
+                    disabled={renameBusy || renamingSchool?.id !== mySchoolAdminRole.school_id || renamingSchool.name.trim() === (mySchool?.name || "")}
+                    onClick={() => handleRenameSchool(mySchoolAdminRole.school_id, renamingSchool.name)}>{renameBusy ? "Saving…" : "Save name"}</button>
+                </div>
+                <div className="form-hint">Changes the name members see across TutuTrade. Your school code and share link stay the same.</div>
+              </div>
+
               {/* Stats */}
               <div className="admin-stat-grid" style={{marginBottom:"1.5rem"}}>
                 <div className="admin-stat"><div className="admin-stat-value">{schoolListings.length}</div><div className="admin-stat-label">Listings</div></div>
@@ -2789,10 +2844,25 @@ export default function TutuTrade() {
                         </div>
                         <div style={{display:"flex",gap:".4rem",flexWrap:"wrap"}}>
                           <button className="btn-copy" onClick={() => copyShareLink(s.code)}>{copiedLink===s.code?"✓ Copied":"Copy link"}</button>
+                          <button className="btn btn-ghost btn-sm" onClick={() => setRenamingSchool(renamingSchool?.id===s.id ? null : { id:s.id, name:s.name })}>✏️ Rename</button>
                           <button className="btn btn-ghost btn-sm" onClick={() => setEditingSchoolColor(editingSchoolColor===s.id?null:s.id)}>🎨 Colour</button>
                           <button className="btn btn-danger btn-sm" onClick={() => setConfirmDeleteSchool(s)}>Remove</button>
                         </div>
                       </div>
+
+                      {renamingSchool?.id === s.id && (
+                        <div style={{marginTop:".85rem",paddingTop:".85rem",borderTop:`1px solid ${P.border}`}}>
+                          <div className="form-label">School name</div>
+                          <div style={{display:"flex",gap:".5rem",marginTop:".35rem",flexWrap:"wrap"}}>
+                            <input className="filter-input" style={{flex:1,minWidth:200}} maxLength={80} value={renamingSchool.name}
+                              onChange={e=>setRenamingSchool({ id:s.id, name:e.target.value })}
+                              onKeyDown={e=>{ if (e.key==="Enter") handleRenameSchool(s.id, renamingSchool.name); }}/>
+                            <button className="btn btn-primary btn-sm" disabled={renameBusy} onClick={() => handleRenameSchool(s.id, renamingSchool.name)}>{renameBusy ? "Saving…" : "Save name"}</button>
+                            <button className="btn btn-ghost btn-sm" onClick={() => setRenamingSchool(null)}>Cancel</button>
+                          </div>
+                          <div className="form-hint">The school code and share link stay the same, so existing members aren't affected.</div>
+                        </div>
+                      )}
 
                       {editingSchoolColor === s.id && (
                         <div style={{marginTop:".85rem",paddingTop:".85rem",borderTop:`1px solid ${P.border}`}}>
